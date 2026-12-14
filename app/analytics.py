@@ -1,22 +1,24 @@
-# app/analytics.py
-# حسابات الداتا ساينس: بنقرأ سجل مونجو ومستخدمي MySQL ونحللهم
+"""Statistics built with Pandas and NumPy."""
 
 import numpy as np
 import pandas as pd
-from sqlalchemy.orm import Session
 
-from app import models
-from app.mongo import logs_collection
+from app.mongo import logs_collection, users_collection
 
 
 def load_logs() -> pd.DataFrame:
-    # بنجيب كل السجلات من مونجو ونحولها لجدول pandas
-    records = list(logs_collection.find({}, {"_id": 0}))
+    records = list(logs_collection.find({}, {"_id": 0, "action": 1, "timestamp": 1}))
     return pd.DataFrame(records)
 
 
+def load_ages() -> np.ndarray:
+    """Ages of all users who have one."""
+    users = users_collection.find({"age": {"$ne": None}}, {"age": 1})
+    return np.array([user["age"] for user in users if "age" in user])
+
+
 def operations_count() -> dict:
-    # كام عملية من كل نوع: create / update / delete
+    """How many create / update / delete operations happened."""
     df = load_logs()
     if df.empty:
         return {}
@@ -24,36 +26,34 @@ def operations_count() -> dict:
 
 
 def activity_by_hour() -> dict:
-    # النشاط حسب ساعة اليوم (0 لـ 23)
+    """Number of operations per hour of the day (UTC)."""
     df = load_logs()
     if df.empty:
         return {}
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
-    return df["timestamp"].dt.hour.value_counts().sort_index().to_dict()
+    hours = pd.to_datetime(df["timestamp"]).dt.hour
+    return hours.value_counts().sort_index().to_dict()
 
 
-def users_stats(db: Session) -> dict:
-    # إحصائيات بسيطة على المستخدمين الموجودين في MySQL
-    ages = [age for (age,) in db.query(models.User.age).all() if age is not None]
-    if not ages:
-        return {"total_users": db.query(models.User).count()}
+def users_stats() -> dict:
+    total = users_collection.count_documents({})
+    ages = load_ages()
+    if ages.size == 0:
+        return {"total_users": total}
 
-    series = pd.Series(ages)
     return {
-        "total_users": db.query(models.User).count(),
-        "average_age": round(float(series.mean()), 1),
-        "min_age": int(series.min()),
-        "max_age": int(series.max()),
+        "total_users": total,
+        "average_age": round(float(ages.mean()), 1),
+        "min_age": int(ages.min()),
+        "max_age": int(ages.max()),
     }
 
 
-def age_distribution(db: Session) -> dict:
-    # توزيع الأعمار بـ NumPy: المتوسط والوسيط والانحراف المعياري والربعين
-    ages = np.array([a for (a,) in db.query(models.User.age).all() if a is not None])
+def age_distribution() -> dict:
+    ages = load_ages()
     if ages.size == 0:
         return {}
 
-    # بنحول كل رقم بـ float عشان FastAPI مش بيحول أنواع NumPy لـ JSON
+    # p25 / p75: 25% and 75% of users are at or below these ages.
     return {
         "count": int(ages.size),
         "mean": round(float(ages.mean()), 1),

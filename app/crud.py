@@ -1,16 +1,19 @@
-# app/crud.py
-# كل عمليات المستخدمين في مكان واحد
+"""Database operations for users. Every change is also written to the logs."""
 
 from datetime import datetime, timezone
 
-from sqlalchemy.orm import Session
+from pymongo.errors import DuplicateKeyError
 
-from app import models, schemas
-from app.mongo import logs_collection
+from app import schemas
+from app.mongo import logs_collection, users_collection
+from app.utils import as_api_document, mongo_id_query
 
 
-def write_log(action: str, user_id: int, details: dict | None = None):
-    # بنسجل كل عملية في MongoDB عشان نعرف مين عمل ايه ومتى
+class EmailTakenError(Exception):
+    """Raised when another user already has the same email."""
+
+
+def write_log(action: str, user_id: str, details: dict | None = None) -> None:
     logs_collection.insert_one(
         {
             "action": action,
@@ -21,52 +24,49 @@ def write_log(action: str, user_id: int, details: dict | None = None):
     )
 
 
-def get_user(db: Session, user_id: int):
-    return db.query(models.User).filter(models.User.id == user_id).first()
+def get_user(user_id: str) -> dict | None:
+    return as_api_document(users_collection.find_one(mongo_id_query(user_id)))
 
 
-def get_user_by_email(db: Session, email: str):
-    return db.query(models.User).filter(models.User.email == email).first()
+def get_users(skip: int, limit: int) -> list[dict]:
+    cursor = users_collection.find().sort("_id", 1).skip(skip).limit(limit)
+    return [as_api_document(user) for user in cursor]
 
 
-def get_users(db: Session, skip: int = 0, limit: int = 100):
-    return db.query(models.User).offset(skip).limit(limit).all()
+def create_user(user: schemas.UserCreate) -> dict:
+    document = user.model_dump()
+    # The unique index on email does the duplicate check for us.
+    try:
+        result = users_collection.insert_one(document)
+    except DuplicateKeyError as error:
+        raise EmailTakenError from error
+
+    created = as_api_document(users_collection.find_one({"_id": result.inserted_id}))
+    write_log("create", created["id"], {"name": created["name"], "email": created["email"]})
+    return created
 
 
-def create_user(db: Session, user: schemas.UserCreate):
-    db_user = models.User(name=user.name, email=user.email, age=user.age)
-    db.add(db_user)
-    db.commit()
-    db.refresh(db_user)
-
-    write_log("create", db_user.id, {"name": db_user.name, "email": db_user.email})
-    return db_user
-
-
-def update_user(db: Session, user_id: int, user: schemas.UserUpdate):
-    db_user = get_user(db, user_id)
-    if db_user is None:
-        return None
-
-    # بنعدل بس الحقول اللي اتبعتت فعلا
+def update_user(user_id: str, user: schemas.UserUpdate) -> dict | None:
     changes = user.model_dump(exclude_unset=True)
-    for field, value in changes.items():
-        setattr(db_user, field, value)
+    # name and email are required, so a null must not overwrite them.
+    changes = {k: v for k, v in changes.items() if v is not None or k == "age"}
+    query = mongo_id_query(user_id)
 
-    db.commit()
-    db.refresh(db_user)
+    modified = False
+    if changes:
+        try:
+            modified = users_collection.update_one(query, {"$set": changes}).modified_count > 0
+        except DuplicateKeyError as error:
+            raise EmailTakenError from error
 
-    write_log("update", db_user.id, changes)
-    return db_user
+    updated = as_api_document(users_collection.find_one(query))
+    if updated and modified:
+        write_log("update", updated["id"], changes)
+    return updated
 
 
-def delete_user(db: Session, user_id: int):
-    db_user = get_user(db, user_id)
-    if db_user is None:
+def delete_user(user_id: str) -> bool:
+    if not users_collection.delete_one(mongo_id_query(user_id)).deleted_count:
         return False
-
-    db.delete(db_user)
-    db.commit()
-
     write_log("delete", user_id)
     return True

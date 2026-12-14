@@ -1,10 +1,8 @@
-# app/analytics_routes.py
+"""Analytics endpoints."""
 
-from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
+from fastapi import APIRouter
 
 from app import analytics
-from app.database import get_db
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -20,10 +18,10 @@ def activity_by_hour():
 
 
 @router.get("/users")
-def users(db: Session = Depends(get_db)):
-    return analytics.users_stats(db)
+def users():
+    return analytics.users_stats()
 
 
 @router.get("/age-distribution")
-def age_distribution(db: Session = Depends(get_db)):
-    return analytics.age_distribution(db)
+def age_distribution():
+    return analytics.age_distribution()
